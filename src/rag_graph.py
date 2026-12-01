@@ -12,7 +12,7 @@ from langchain_openai import ChatOpenAI
 
 from langgraph.graph import StateGraph, START, END
 
-from src.knowledge import vector_store
+from src.knowledge import vector_store, build_access_filter
 
 
 load_dotenv()
@@ -24,6 +24,8 @@ load_dotenv()
 class RAGState(TypedDict):
     # 用户问题
     question: str
+    # 调用方传入的用户身份，用于文档权限过滤
+    user: NotRequired[str | None]
     # 知识库检索结果
     documents: NotRequired[list[Document]]
     # 知识库检索结果的正文
@@ -53,17 +55,7 @@ llm = ChatOpenAI(
 
 
 # =========================
-# 3. 初始化 LangChain Retriever
-# =========================
-retriever = vector_store.as_retriever(
-    search_kwargs={
-        "k": 4,
-    }
-)
-
-
-# =========================
-# 4. 定义 RAG Prompt
+# 3. 定义 RAG Prompt
 # =========================
 rag_prompt = ChatPromptTemplate.from_messages(
     [
@@ -109,7 +101,7 @@ rag_prompt = ChatPromptTemplate.from_messages(
 
 
 # =========================
-# 5. 格式化检索文档，组装检索的回答
+# 4. 格式化检索文档，组装检索的回答
 # =========================
 def format_documents(
     documents: list[Document],
@@ -173,7 +165,7 @@ def format_documents(
 
 
 # =========================
-# 6. Retriever Node，根据用户问题检索知识库
+# 5. Retriever Node，根据用户问题检索知识库
 # =========================
 def retrieve_documents(
     state: RAGState,
@@ -183,8 +175,13 @@ def retrieve_documents(
 
     print(f"\n开始检索知识库：{question}")
 
-    # LangChain Retriever 官方 API。去向量知识库里面做检索，返回召回出来的文档片段
-    documents = retriever.invoke(question)
+    # 按 user 在向量库层过滤，无权限的文档不会进入召回结果
+    documents = vector_store.similarity_search(
+        question,
+        k=4,
+        # filter=None -- 不带任何过滤条件，filter={key:value},metadata过滤条件{key:value}
+        filter=build_access_filter(state.get("user")),
+    )
 
     context, sources = format_documents(documents)
 
@@ -200,7 +197,7 @@ def retrieve_documents(
 
 
 # =========================
-# 7. Generate Answer Node，根据知识库生成回答
+# 6. Generate Answer Node，根据知识库生成回答
 # =========================
 def generate_answer(
     state: RAGState,
@@ -242,7 +239,7 @@ def generate_answer(
 
 
 # =========================
-# 8. No Documents Node，知识库中没有检索到相关文档函数
+# 7. No Documents Node，知识库中没有检索到相关文档函数
 # =========================
 def no_documents(
     state: RAGState,
@@ -262,7 +259,7 @@ def no_documents(
 
 
 # =========================
-# 9. Conditional Routing。条件路由
+# 8. Conditional Routing。条件路由
 # =========================
 def route_after_retrieval(
     state: RAGState,
@@ -277,7 +274,7 @@ def route_after_retrieval(
 
 
 # =========================
-# 10. Build LangGraph
+# 9. Build LangGraph
 # =========================
 def build_rag_graph():
 
@@ -312,21 +309,23 @@ def build_rag_graph():
 
 
 # =========================
-# 11. Compile RAG Graph
+# 10. Compile RAG Graph
 # =========================
 rag_graph = build_rag_graph()
 
 
 # =========================
-# 12. Public RAG API
+# 11. Public RAG API
 # =========================
 def ask_rag(
     question: str,
+    user: str | None = None,
 ) -> dict:
 
     result = rag_graph.invoke(
         {
             "question": question,
+            "user": user,
         }
     )
 

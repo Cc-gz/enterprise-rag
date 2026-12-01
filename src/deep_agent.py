@@ -1,20 +1,18 @@
 import os
+from contextvars import ContextVar
 
 from dotenv import load_dotenv
 from langchain.tools import tool
 from langchain_openai import ChatOpenAI
 from deepagents import create_deep_agent
-from src.knowledge import vector_store
+from src.knowledge import vector_store, build_access_filter
 from src.rag_graph import format_documents
 
 load_dotenv()
 
 
-retriever = vector_store.as_retriever(
-    search_kwargs={
-        "k": 4,
-    }
-)
+# 当前请求的用户身份，供工具在检索时做权限过滤
+current_user: ContextVar[str | None] = ContextVar("current_user", default=None)
 
 
 # 记录本次 Agent 调用中检索到的来源，供接口返回
@@ -32,8 +30,12 @@ def search_enterprise_knowledge(query: str) -> str:
     参数:
         query: 企业知识检索问题
     """
-    # 根据用户问题，去向量库召回文档片段
-    documents = retriever.invoke(query)
+    # 根据用户问题，按当前用户权限去向量库召回文档片段
+    documents = vector_store.similarity_search(
+        query,
+        k=4,
+        filter=build_access_filter(current_user.get()),
+    )
 
     if not documents:
         return "知识库没有检索到相关内容。"
@@ -75,20 +77,27 @@ agent = create_deep_agent(
 )
 
 
-def ask_deep_agent(question: str):
+def ask_deep_agent(question: str, user: str | None = None):
 
     retrieved_sources.clear()
 
-    result = agent.invoke(
-        {
-            "messages": [
-                {
-                    "role": "user",
-                    "content": question,
-                }
-            ]
-        }
-    )
+    # 把当前用户放进上下文，工具检索时读取；结束后恢复，避免影响其他请求
+    token = current_user.set(user)
+
+    try:
+        result = agent.invoke(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": question,
+                    }
+                ]
+            }
+        )
+    finally:
+        # 无论成功还是报错，强制清理上下文，避免影响其他请求
+        current_user.reset(token)
 
     # 多次检索可能召回同一文档，按来源+页码去重后重新编号
     unique_sources = {

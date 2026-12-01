@@ -1,29 +1,21 @@
+
 services:
-  # 给这个盒子起名字，叫 postgres
-  postgres:
-    # image：告诉Docker，去网上下载哪个打包好的软件包
-    # pgvector/pgvector:pg16 = Postgres16版本，自带向量插件pgvector
-    image: pgvector/pgvector:pg16
-    # container_name：给运行起来之后的这个盒子起一个名字
-    container_name: chapter45-postgres
+  app:
+    build: .
+    image: enterprise-rag:latest
+    container_name: enterprise-rag
 
-    # environment：盒子里面的环境变量，相当于初始化设置
-    environment:
-      # POSTGRES_USER：自动创建数据库登录账号，账号名字叫 rag
-      POSTGRES_USER: rag
-      # POSTGRES_PASSWORD：这个账号的密码 rag123
-      POSTGRES_PASSWORD: rag123
-      # POSTGRES_DB：自动新建一个数据库，数据库名字叫 rag_db
-      POSTGRES_DB: rag_db
-    # ports：映射端口，把你自己电脑的端口 5432 映射到盒子的端口 5432
+    # 加载 .env 文件
+    env_file:
+      - .env
+
+    # 端口映射
     ports:
-      - "5433:5432"
-    # volumes：数据挂载，重点！防止删盒子数据丢失
-    # postgres_data 是一个数据仓库，绑定到盒子内部数据库存放文件的文件夹
-    # /var/lib/postgresql/data 是盒子里面postgres放数据的目录（固定路径，不用改）
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - "8000:8000"
 
-# 第二大块：声明上面用到的这个数据仓库 postgres_data
-volumes:
-  postgres_data:
+    # 允许容器访问 Windows 主机
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    # 自动重启
+    restart: unless-stopped

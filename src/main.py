@@ -13,6 +13,8 @@ app = FastAPI(
 
 class RAGRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    # 调用方用户身份：admin 可查全部文档，其他/为空仅可查 public 文档
+    user: str | None = None
 
 
 class SourceItem(BaseModel):
@@ -37,7 +39,7 @@ async def root():
     response_model=RAGResponse,
 )
 def rag_ask(request: RAGRequest):
-    result = ask_rag(request.question)
+    result = ask_rag(request.question, request.user)
     return result
 
 
@@ -46,5 +48,5 @@ def rag_ask(request: RAGRequest):
     response_model=RAGResponse,
 )
 def rag_complex_ask(request: RAGRequest):
-    result = ask_deep_agent(request.question)
+    result = ask_deep_agent(request.question, request.user)
     return result

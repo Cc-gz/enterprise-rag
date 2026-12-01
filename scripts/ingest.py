@@ -1,3 +1,4 @@
+# uv run python -m scripts.ingest
 from src.knowledge import ingest_documents
 
 

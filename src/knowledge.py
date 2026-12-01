@@ -26,6 +26,23 @@ VECTOR_SIZE = 768
 # 拿到.env 里面写的 POSTGRES_URL，后面用来连数据库
 POSTGRES_URL = os.environ["POSTGRES_URL"]
 
+# 文档级权限表：文件名 -> 访问级别
+DOCUMENT_ACCESS = {
+    "财务制度.pdf": "admin",
+    "出差报销.txt": "public",
+}
+# 未登记文档默认仅管理员可见，避免新增敏感文档被误暴露
+DEFAULT_ACCESS = "admin"
+
+
+def build_access_filter(user: str | None) -> dict | None:
+    """根据接口传入的 user 生成向量库元数据过滤条件。"""
+    if user == "admin":
+        # 管理员不限制
+        return None
+    # 其他人只返回 public 文档片段
+    return {"access_level": "public"}
+
 
 # LangChain 官方 Ollama Embeddings
 embeddings = OllamaEmbeddings(
@@ -124,6 +141,16 @@ def ingest_documents():
             "chunk_count": 0,
             "inserted_count": 0,
         }
+
+    # 切分前给原始文档打权限标签，切分后每个 chunk 都会继承 access_level
+    for doc in documents:
+        source = doc.metadata.get("source", "")
+        file_name = Path(str(source)).name
+        # 给文件添加权限标签，找到对应的文件明映射出相应的权限
+        doc.metadata["access_level"] = DOCUMENT_ACCESS.get(
+            file_name,
+            DEFAULT_ACCESS,
+        )
 
     chunks = split_documents(documents)
 
