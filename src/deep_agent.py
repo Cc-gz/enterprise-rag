@@ -15,12 +15,15 @@ load_dotenv()
 current_user: ContextVar[str | None] = ContextVar("current_user", default=None)
 
 
-# 记录本次 Agent 调用中检索到的来源，供接口返回
-retrieved_sources: list[dict] = []
+# 记录本次 Agent 调用中检索到的来源，用 ContextVar 隔离并发请求
+current_sources: ContextVar[list[dict] | None] = ContextVar(
+    "current_sources",
+    default=None,
+)
 
 
 @tool
-def search_enterprise_knowledge(query: str) -> str:
+async def search_enterprise_knowledge(query: str) -> str:
     """
     搜索企业知识库。
 
@@ -31,7 +34,7 @@ def search_enterprise_knowledge(query: str) -> str:
         query: 企业知识检索问题
     """
     # 根据用户问题，按当前用户权限去向量库召回文档片段
-    documents = vector_store.similarity_search(
+    documents = await vector_store.asimilarity_search(
         query,
         k=4,
         filter=build_access_filter(current_user.get()),
@@ -42,7 +45,10 @@ def search_enterprise_knowledge(query: str) -> str:
 
     context, sources = format_documents(documents)
 
-    retrieved_sources.extend(sources)
+    # 来源只写入当前请求的列表，避免并发请求互相串数据
+    request_sources = current_sources.get()
+    if request_sources is not None:
+        request_sources.extend(sources)
 
     return context
 
@@ -77,15 +83,17 @@ agent = create_deep_agent(
 )
 
 
-def ask_deep_agent(question: str, user: str | None = None):
+async def ask_deep_agent(question: str, user: str | None = None):
 
-    retrieved_sources.clear()
+    # 每个请求独立的来源列表，并发时互不影响
+    request_sources: list[dict] = []
+    sources_token = current_sources.set(request_sources)
 
     # 把当前用户放进上下文，工具检索时读取；结束后恢复，避免影响其他请求
-    token = current_user.set(user)
+    user_token = current_user.set(user)
 
     try:
-        result = agent.invoke(
+        result = await agent.ainvoke(
             {
                 "messages": [
                     {
@@ -97,13 +105,14 @@ def ask_deep_agent(question: str, user: str | None = None):
         )
     finally:
         # 无论成功还是报错，强制清理上下文，避免影响其他请求
-        current_user.reset(token)
+        current_user.reset(user_token)
+        current_sources.reset(sources_token)
 
     # 多次检索可能召回同一文档，按来源+页码去重后重新编号
     unique_sources = {
         # 文档来源, 页码 组合成唯一标识。如果多条检索结果，`source` 和 `page` 一模一样，后面的会覆盖前面的，最终只保留一条
         (item["source"], item["page"]): item
-        for item in retrieved_sources
+        for item in request_sources
     }
 
     return {

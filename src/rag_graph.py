@@ -167,7 +167,7 @@ def format_documents(
 # =========================
 # 5. Retriever Node，根据用户问题检索知识库
 # =========================
-def retrieve_documents(
+async def retrieve_documents(
     state: RAGState,
 ) -> dict:
 
@@ -176,7 +176,7 @@ def retrieve_documents(
     print(f"\n开始检索知识库：{question}")
 
     # 按 user 在向量库层过滤，无权限的文档不会进入召回结果
-    documents = vector_store.similarity_search(
+    documents = await vector_store.asimilarity_search(
         question,
         k=4,
         # filter=None -- 不带任何过滤条件，filter={key:value},metadata过滤条件{key:value}
@@ -199,7 +199,7 @@ def retrieve_documents(
 # =========================
 # 6. Generate Answer Node，根据知识库生成回答
 # =========================
-def generate_answer(
+async def generate_answer(
     state: RAGState,
 ) -> dict:
 
@@ -231,7 +231,7 @@ def generate_answer(
     # }
 
     try:
-        answer = rag_chain.invoke({"question": question, "context": context})
+        answer = await rag_chain.ainvoke({"question": question, "context": context})
     except Exception as e:
         answer = f"生成回答失败：{str(e)}"
 
@@ -317,12 +317,12 @@ rag_graph = build_rag_graph()
 # =========================
 # 11. Public RAG API
 # =========================
-def ask_rag(
+async def ask_rag(
     question: str,
     user: str | None = None,
 ) -> dict:
 
-    result = rag_graph.invoke(
+    result = await rag_graph.ainvoke(
         {
             "question": question,
             "user": user,
@@ -334,3 +334,61 @@ def ask_rag(
         "answer": result.get("answer", ""),
         "sources": result.get("sources", []),
     }
+
+
+# =========================
+# 12. Streaming RAG API
+# =========================
+async def stream_rag(
+    question: str,
+    user: str | None = None,
+):
+    """流式生成回答事件，供 SSE 接口使用；不改变 ask_rag 的逻辑。"""
+
+    try:
+        # 复用检索节点，权限过滤与同步接口完全一致
+        state = await retrieve_documents(
+            {
+                "question": question,
+                "user": user,
+            }
+        )
+
+        yield {
+            "type": "sources",
+            "sources": state.get("sources", []),
+        }
+
+        if not state.get("documents"):
+            yield {
+                "type": "token",
+                "content": no_documents(state)["answer"],
+            }
+        else:
+            rag_chain = rag_prompt | llm | StrOutputParser()
+
+            # 控制台打字机效果：逐 token 打印、不换行并立即刷新
+            print("\n开始流式生成答案：", flush=True)
+
+            async for chunk in rag_chain.astream(
+                {
+                    "question": question,
+                    "context": state.get("context", ""),
+                }
+            ):
+                if chunk:
+                    print(chunk, end="", flush=True)
+                    yield {
+                        "type": "token",
+                        "content": chunk,
+                    }
+
+            print("\n", flush=True)
+    except Exception as e:
+        yield {
+            "type": "error",
+            "message": f"流式生成失败：{str(e)}",
+        }
+
+    # 这里不要放在 finally 里：客户端断开时 yield 会触发 GeneratorExit 异常
+    yield {"type": "done"}

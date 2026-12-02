@@ -1,7 +1,10 @@
+import json
+
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.rag_graph import ask_rag
+from src.rag_graph import ask_rag, stream_rag
 from src.deep_agent import ask_deep_agent
 
 app = FastAPI(
@@ -38,15 +41,38 @@ async def root():
     "/api/v1/rag/ask",
     response_model=RAGResponse,
 )
-def rag_ask(request: RAGRequest):
-    result = ask_rag(request.question, request.user)
+async def rag_ask(request: RAGRequest):
+    result = await ask_rag(request.question, request.user)
     return result
+
+def sse_data(event: dict) -> str:
+    # 统一 SSE 格式；JSON 序列化可安全处理 token 中的换行和中文
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+@app.post("/api/v1/rag/stream-ask")
+async def rag_ask_stream(request: RAGRequest):
+
+    async def event_generator():
+        async for event in stream_rag(request.question, request.user):
+            yield sse_data(event)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            # 防止反向代理缓冲，保证逐段输出
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post(
     "/api/v1/rag/complex-cask",
     response_model=RAGResponse,
 )
-def rag_complex_ask(request: RAGRequest):
-    result = ask_deep_agent(request.question, request.user)
+async def rag_complex_ask(request: RAGRequest):
+    result = await ask_deep_agent(request.question, request.user)
     return result
