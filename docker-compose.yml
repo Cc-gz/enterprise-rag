@@ -8,13 +8,16 @@
 #   2) 首次启动后，拉取 Ollama 向量化模型：
 #      docker compose exec ollama ollama pull nomic-embed-text
 #
-#   3) 查看后端日志：
+#   3) 浏览器打开（前端页面）：
+#      http://localhost:8080
+#
+#   4) 查看后端日志：
 #      docker compose logs -f app
 #
-#   4) 清理（保留数据卷）：
+#   5) 清理（保留数据卷）：
 #      docker compose down
 #
-#   5) 清理（连同数据卷一起删除，危险！）：
+#   6) 清理（连同数据卷一起删除，危险！）：
 #      docker compose down -v
 # ============================================================
 
@@ -49,16 +52,21 @@ services:
     volumes:
       - ollama_data:/root/.ollama
     restart: unless-stopped
-    # 用内置健康检查接口
+    # 用 ollama 自带客户端探活（镜像内不一定有 wget/curl）
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:11434/api/tags >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
       interval: 10s
-      timeout: 5s
+      timeout: 10s
       retries: 10
 
   # ---------- 后端 FastAPI 应用 ----------
   app:
-    build: .
+    build:
+      context: .
+      args:
+        # 国内网络可在 .env 里配置镜像源，例如：
+        # UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple
+        UV_DEFAULT_INDEX: ${UV_DEFAULT_INDEX:-https://pypi.org/simple}
     image: enterprise-rag:latest
     container_name: enterprise-rag-app
     depends_on:
@@ -77,13 +85,35 @@ services:
       LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
       LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-enterprise-rag}
     volumes:
-      # 挂载知识库目录，便于宿主直接放文件进去
-      - ./data/knowledge:/app/data/knowledge
-      # 权限元数据文件（需可写：上传/删除文件时会更新权限记录）
-      - ./data/file_access.json:/app/data/file_access.json
+      # 整个 data 目录一起挂载：
+      #   data/knowledge      知识库文件
+      #   data/file_access.json 权限元数据（上传/删除时会写入）
+      # 避免单文件挂载在文件不存在时被 Docker 建成目录
+      - ./data:/app/data
     ports:
-      # 宿主机 8001 → 容器 8000（Dockerfile 默认监听 8000）
+      # 宿主机 8001 → 容器 8000（直连后端调试用；正常访问走 frontend 的 8080）
       - "8001:8000"
+    restart: unless-stopped
+    # 探活：能打开 OpenAPI 文档即视为后端就绪
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8000/openapi.json')\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------- 前端 Nginx（静态页面 + /api 反向代理） ----------
+  frontend:
+    build:
+      context: ./frontend
+    image: enterprise-rag-frontend:latest
+    container_name: enterprise-rag-frontend
+    depends_on:
+      app:
+        condition: service_started
+    ports:
+      # 浏览器访问入口：宿主机 8080 → 容器 80
+      - "8080:80"
     restart: unless-stopped
 
 
