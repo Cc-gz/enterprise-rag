@@ -6,12 +6,16 @@ from pydantic import BaseModel, Field
 
 from src.rag_graph import ask_rag, stream_rag
 from src.deep_agent import ask_deep_agent
+from src.upload_api import router as upload_router
 
 app = FastAPI(
     title="Enterprise RAG API",
     description="企业 AI 知识库",
     version="1.0.0",
 )
+
+# 注册独立的知识库上传路由
+app.include_router(upload_router)
 
 
 class RAGRequest(BaseModel):

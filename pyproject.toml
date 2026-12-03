@@ -19,6 +19,7 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pypdf>=7.2.0",
     "python-dotenv>=1.2.4",
+    "python-multipart>=0.0.34",
     "tqdm>=4.70.1",
     "uvicorn>=0.55.0",
 ]
