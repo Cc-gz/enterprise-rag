@@ -6,6 +6,7 @@ from typing import Any, NotRequired, TypedDict
 from dotenv import load_dotenv
 
 from langchain_core.documents import Document
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langchain_openai import ChatOpenAI
@@ -98,6 +99,271 @@ rag_prompt = ChatPromptTemplate.from_messages(
         ),
     ]
 )
+
+
+# =========================
+# 3.1 多轮对话历史管理
+# =========================
+# token 预算：≤8000 正常使用；>10000 触发历史摘要；>12000 裁剪较早历史
+MAX_HISTORY_ROUNDS = 10           # 最多保留最近 10 轮对话
+KEEP_RECENT_ROUNDS = 2            # 触发摘要后仍保留原文的最近轮数
+TOKEN_SUMMARY_LIMIT = 10000       # 超过该值触发历史消息摘要
+TOKEN_TRIM_LIMIT = 12000          # 超过该值进一步裁剪历史
+HISTORY_MESSAGE_MAX_CHARS = 2000  # 裁剪阶段单条历史消息的最大字符数
+
+SUMMARY_PROMPT = """请把下面的历史对话压缩成简明摘要，供后续问答使用。
+
+要求：
+1. 保留用户的核心意图和已经确认的事实。
+2. 保留关键业务信息：制度条款、数字、结论、文档名称和引用编号。
+3. 删除寒暄和重复内容，不要编造。
+4. 只输出摘要正文，不超过 300 字。"""
+
+
+def estimate_tokens(text: str) -> int:
+    """粗略估算 token 数：非 ASCII 字符按 1 个，ASCII 按 4 字符 1 个。"""
+
+    if not text:
+        return 0
+
+    ascii_count = sum(1 for char in text if ord(char) < 128)
+
+    return (len(text) - ascii_count) + ascii_count // 4 + 1
+
+
+def estimate_messages_tokens(messages: list) -> int:
+    """估算一次 LLM 调用的输入 token 总数，每条消息附加固定结构开销。"""
+
+    return sum(
+        estimate_tokens(getattr(message, "content", "") or "") + 4
+        for message in messages
+    )
+
+
+def trim_history_rounds(
+    history: list[dict] | None,
+    max_rounds: int = MAX_HISTORY_ROUNDS,
+) -> list[dict]:
+    """只保留最近 max_rounds 轮对话，按 user 消息计数，避免从一轮中间截断。"""
+
+    kept: list[dict] = []
+    rounds = 0
+
+    for item in reversed(history or []):
+        if item.get("role") == "user":
+            rounds += 1
+            if rounds > max_rounds:
+                break
+        kept.append(item)
+
+    kept.reverse()
+
+    # 截断点可能落在 assistant 消息上，去掉不属于完整轮次的残留
+    while kept and kept[0].get("role") != "user":
+        kept.pop(0)
+
+    return kept
+
+
+def build_history_messages(
+    history: list[dict] | None,
+) -> list[HumanMessage | AIMessage]:
+    """把前端传入的历史对话转成 LangChain 消息，空内容直接跳过。"""
+
+    messages: list[HumanMessage | AIMessage] = []
+
+    for item in history or []:
+
+        content = (item.get("content") or "").strip()
+
+        if not content:
+            continue
+
+        if item.get("role") == "user":
+            messages.append(HumanMessage(content=content))
+        else:
+            messages.append(AIMessage(content=content))
+
+    return messages
+
+
+def _build_prompt_messages(
+    prompt: ChatPromptTemplate,
+    prompt_inputs: dict,
+    history: list[dict] | None,
+    summary: str | None,
+) -> list:
+    """统一的 system → 历史摘要 → 历史对话 → 当前问题组装逻辑。"""
+
+    base_messages = prompt.format_messages(**prompt_inputs)
+
+    system_message = base_messages[0]
+
+    # 摘要并入 system，避免部分模型不接受多条 system 消息
+    if summary:
+        system_message = SystemMessage(
+            content=(
+                f"{system_message.content}\n\n"
+                f"以下是更早对话的摘要，请结合它理解用户上下文：\n{summary}"
+            )
+        )
+
+    return [
+        system_message,
+        *build_history_messages(history),
+        base_messages[-1],
+    ]
+
+
+def build_llm_messages(
+    question: str,
+    context: str,
+    history: list[dict] | None = None,
+    summary: str | None = None,
+) -> list:
+    """组装企业知识问答消息。"""
+
+    return _build_prompt_messages(
+        rag_prompt,
+        {"question": question, "context": context},
+        history,
+        summary,
+    )
+
+
+# =========================
+# 3.2 问题分流：企业问题走 RAG，通用问题直接回答
+# =========================
+# 命中任意关键词即视为企业相关问题
+COMPANY_KEYWORDS: tuple[str, ...] = (
+    "公司", "企业", "制度", "规章", "报销", "请假", "年假", "考勤",
+    "薪资", "工资", "福利", "合同", "发票", "采购", "预算", "财务",
+    "人事", "行政", "入职", "离职", "绩效", "培训", "审批", "流程",
+    "产品", "项目", "客户", "供应商", "部门", "岗位", "手册", "政策",
+)
+
+general_prompt = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            """
+你是一个企业知识库智能助手。
+
+当前问题不涉及企业内部知识，请直接、准确、简洁地回答用户问题。
+
+回答要求：
+1. 不要编造公司制度或业务事实。
+2. 回答内容准确、清晰、有条理。
+""",
+        ),
+        ("human", "{question}"),
+    ]
+)
+
+
+def is_company_question(question: str) -> bool:
+    """判断问题是否与企业内部知识相关。"""
+
+    return any(keyword in question for keyword in COMPANY_KEYWORDS)
+
+
+def build_general_llm_messages(
+    question: str,
+    history: list[dict] | None = None,
+    summary: str | None = None,
+) -> list:
+    """组装通用问答消息，结构与知识问答一致，只是使用通用 prompt。"""
+
+    return _build_prompt_messages(
+        general_prompt,
+        {"question": question},
+        history,
+        summary,
+    )
+
+
+def build_retrieval_query(
+    question: str,
+    history: list[dict] | None = None,
+) -> str:
+    """多轮追问时，把上一轮用户问题拼进检索 query，提升指代型问题的召回。"""
+
+    last_user_question = ""
+
+    for item in reversed(history or []):
+        if item.get("role") == "user" and item.get("content"):
+            last_user_question = item["content"].strip()
+            break
+
+    if last_user_question and last_user_question != question:
+        return f"{last_user_question}\n{question}"
+
+    return question
+
+
+async def summarize_history(history: list[dict]) -> str:
+    """把较早的历史对话压缩成摘要；失败时返回空字符串，不影响主流程。"""
+
+    dialogue = "\n".join(
+        f"{'用户' if item.get('role') == 'user' else '助手'}：{item['content'].strip()}"
+        for item in history
+        if (item.get("content") or "").strip()
+    )
+
+    if not dialogue:
+        return ""
+
+    try:
+        result = await llm.ainvoke(
+            [
+                SystemMessage(content=SUMMARY_PROMPT),
+                HumanMessage(content=dialogue),
+            ]
+        )
+    except Exception as e:
+        print(f"\n历史摘要失败，跳过摘要：{e}")
+        return ""
+
+    return (result.content or "").strip()
+
+
+async def prepare_history(
+    question: str,
+    context: str,
+    history: list[dict] | None,
+) -> tuple[list[dict], str | None]:
+    """按 token 预算整理历史对话，返回 (保留的原文历史, 摘要)。
+
+    ≤10000：保留最近 10 轮原文；
+    >10000：摘要较早历史，最近 2 轮保留原文；
+    >12000：只保留摘要和最近 1 轮，并截断过长消息。
+    """
+
+    history = trim_history_rounds(history)
+
+    messages = build_llm_messages(question, context, history)
+
+    if estimate_messages_tokens(messages) <= TOKEN_SUMMARY_LIMIT:
+        return history, None
+
+    recent = trim_history_rounds(history, KEEP_RECENT_ROUNDS)
+    older = history[: len(history) - len(recent)]
+    summary = await summarize_history(older)
+
+    messages = build_llm_messages(question, context, recent, summary)
+
+    if estimate_messages_tokens(messages) <= TOKEN_TRIM_LIMIT:
+        return recent, summary
+
+    trimmed = [
+        {
+            **item,
+            "content": (item.get("content") or "")[:HISTORY_MESSAGE_MAX_CHARS],
+        }
+        for item in trim_history_rounds(history, 1)
+    ]
+
+    return trimmed, summary
 
 
 # =========================
@@ -342,14 +608,47 @@ async def ask_rag(
 async def stream_rag(
     question: str,
     user: str | None = None,
+    history: list[dict] | None = None,
 ):
-    """流式生成回答事件，供 SSE 接口使用；不改变 ask_rag 的逻辑。"""
+    """流式生成回答事件，供 SSE 接口使用；不改变 ask_rag 的逻辑。
+
+    history 为空时行为与单轮问答完全一致。
+    """
 
     try:
+        # 多轮追问时用「上一轮问题 + 当前问题」判断意图，避免指代型问题被误分流
+        retrieval_query = build_retrieval_query(question, history)
+
+        # 通用问题：不查知识库，直接流式回答
+        if not is_company_question(retrieval_query):
+            yield {
+                "type": "sources",
+                "sources": [],
+            }
+
+            # 通用问答同样支持多轮历史与摘要
+            history, summary = await prepare_history(question, "", history)
+            messages = build_general_llm_messages(question, history, summary)
+
+            print(f"\n非企业问题，跳过知识库检索：{question}")
+
+            async for chunk in llm.astream(messages):
+                if chunk:
+                    print(chunk.content, end="", flush=True)
+                    yield {
+                        "type": "token",
+                        "content": chunk.content,
+                    }
+
+            print("\n", flush=True)
+
+            yield {"type": "done"}
+            return
+
         # 复用检索节点，权限过滤与同步接口完全一致
         state = await retrieve_documents(
             {
-                "question": question,
+                "question": retrieval_query,
                 "user": user,
             }
         )
@@ -365,22 +664,27 @@ async def stream_rag(
                 "content": no_documents(state)["answer"],
             }
         else:
-            rag_chain = rag_prompt | llm | StrOutputParser()
+            # 历史按 token 预算整理：正常保留 → 触发摘要 → 进一步裁剪
+            # 当前问题仍使用原始 question
+            context = state.get("context", "")
+            history, summary = await prepare_history(question, context, history)
+
+            messages = build_llm_messages(
+                question,
+                context,
+                history,
+                summary,
+            )
 
             # 控制台打字机效果：逐 token 打印、不换行并立即刷新
             print("\n开始流式生成答案：", flush=True)
 
-            async for chunk in rag_chain.astream(
-                {
-                    "question": question,
-                    "context": state.get("context", ""),
-                }
-            ):
+            async for chunk in llm.astream(messages):
                 if chunk:
-                    print(chunk, end="", flush=True)
+                    print(chunk.content, end="", flush=True)
                     yield {
                         "type": "token",
-                        "content": chunk,
+                        "content": chunk.content,
                     }
 
             print("\n", flush=True)

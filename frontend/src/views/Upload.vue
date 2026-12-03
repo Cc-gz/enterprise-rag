@@ -5,15 +5,15 @@
       <div class="section-title">
         <el-icon><UploadFilled /></el-icon>
         <span>上传文件到知识库</span>
-        <span class="hint">支持 PDF / TXT / DOCX</span>
+        <span class="hint">支持 PDF / TXT / DOCX，上传后自动入库</span>
       </div>
 
       <el-upload
         drag
         :auto-upload="false"
+        v-model:file-list="fileList"
         :on-change="handleAdd"
         :on-remove="handleRemove"
-        :file-list="fileList"
         :limit="20"
         multiple
         accept=".pdf,.txt,.docx"
@@ -30,6 +30,17 @@
       </el-upload>
 
       <div class="upload-actions">
+        <div class="permission-select">
+          <span class="hint">可检索权限：</span>
+          <el-select v-model="permission" style="width: 170px">
+            <el-option
+              v-for="opt in accessOptions"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
+        </div>
         <el-button
           type="primary"
           :loading="uploading"
@@ -46,8 +57,8 @@
     <div class="card-box ingest-section">
       <div class="section-title">
         <el-icon><Refresh /></el-icon>
-        <span>触发知识入库</span>
-        <span class="hint">上传文件后需手动触发入库</span>
+        <span>重新触发入库</span>
+        <span class="hint">上传时已自动入库，如需重建可手动触发</span>
       </div>
       <p class="desc">
         将 <code>data/knowledge/</code> 目录下的文件解析、切分并写入 PGVector 向量库。
@@ -57,7 +68,7 @@
         :loading="ingesting"
         @click="doIngest"
       >
-        开始入库
+        重新入库
       </el-button>
       <div v-if="ingestResult" class="ingest-result">
         <el-alert
@@ -90,6 +101,7 @@
         <el-table-column prop="modified" label="修改时间" width="200">
           <template #default="{ row }">{{ formatTime(row.modified) }}</template>
         </el-table-column>
+        <el-table-column prop="permission" label="可检索权限" width="130" />
         <el-table-column label="操作" width="120">
           <template #default="{ row }">
             <el-button
@@ -124,6 +136,12 @@ const ingesting = ref(false)
 const ingestResult = ref(null)
 const files = ref([])
 const loadingFiles = ref(false)
+// 上传文件的默认可检索权限，与后端 DEFAULT_ACCESS 保持一致
+const permission = ref('admin')
+const accessOptions = [
+  { label: '管理员 admin', value: 'admin' },
+  { label: '普通用户 regular', value: 'regular' },
+]
 
 function handleAdd(file) {
   // 过滤非允许格式（el-upload accept 只是前端提示，再校验一次）
@@ -141,13 +159,26 @@ function handleRemove(file) {
 async function doUpload() {
   if (!fileList.value.length) return
   uploading.value = true
+  ingestResult.value = null
   try {
     const formData = new FormData()
     fileList.value.forEach((f) => formData.append('files', f.raw))
+    // 本次上传的文件统一使用所选权限
+    formData.append('permission', permission.value)
     const res = await uploadFiles(formData)
     const d = res.data
+
+    if (!d.saved.length) {
+      ElMessage.warning('没有文件被保存，请检查文件格式')
+      return
+    }
+
+    // 上传成功后自动切分并写入向量库，无需再手动点“开始入库”
+    const ingestRes = await triggerIngest()
+    ingestResult.value = ingestRes.data
+
     ElMessage.success(
-      `成功上传 ${d.saved.length} 个文件${
+      `成功上传 ${d.saved.length} 个文件并完成入库${
         d.skipped.length ? `，跳过 ${d.skipped.length} 个` : ''
       }`
     )
@@ -166,6 +197,9 @@ async function doIngest() {
   try {
     const res = await triggerIngest()
     ingestResult.value = res.data
+    if (!res.data.document_count) {
+      ElMessage.warning('data/knowledge 目录下没有可入库文件')
+    }
   } catch (err) {
     // 已弹
   } finally {
@@ -187,7 +221,7 @@ async function refreshFiles() {
 
 async function removeFile(name) {
   try {
-    await ElMessageBox.confirm(`确定删除 ${name} 吗？（不会清掉向量库）`, '确认删除', {
+    await ElMessageBox.confirm(`确定删除 ${name} 吗？（将同时清除向量库数据）`, '确认删除', {
       type: 'warning',
     })
     await deleteFile(name)
@@ -239,6 +273,13 @@ onMounted(refreshFiles)
   margin-top: 14px;
   display: flex;
   gap: 10px;
+  align-items: center;
+}
+.permission-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
 }
 .ingest-section .desc {
   color: #6b7280;

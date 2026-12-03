@@ -6,14 +6,19 @@ from dotenv import load_dotenv
 
 from langchain_ollama import OllamaEmbeddings
 from langchain_postgres import PGEngine, PGVectorStore
+from langchain_core.documents import Document
 from langchain_community.document_loaders import (
     DirectoryLoader,
+    Docx2txtLoader,
     PyPDFLoader,
     TextLoader,
 )
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
+
+from src.access import access_level_for_source, build_access_filter, load_file_access
 
 load_dotenv()
 
@@ -25,24 +30,6 @@ TABLE_NAME = "enterprise_knowledge"
 VECTOR_SIZE = 768
 # 拿到.env 里面写的 POSTGRES_URL，后面用来连数据库
 POSTGRES_URL = os.environ["POSTGRES_URL"]
-
-# 文档级权限表：文件名 -> 访问级别
-DOCUMENT_ACCESS = {
-    "财务制度.pdf": "admin",
-    "出差报销.txt": "public",
-}
-# 未登记文档默认仅管理员可见，避免新增敏感文档被误暴露
-DEFAULT_ACCESS = "admin"
-
-
-def build_access_filter(user: str | None) -> dict | None:
-    """根据接口传入的 user 生成向量库元数据过滤条件。"""
-    if user == "admin":
-        # 管理员不限制
-        return None
-    # 其他人只返回 public 文档片段
-    return {"access_level": "public"}
-
 
 # LangChain 官方 Ollama Embeddings
 embeddings = OllamaEmbeddings(
@@ -64,8 +51,10 @@ loop = asyncio.SelectorEventLoop()
 # Thread(...).start()：在后台线程持续运行这个事件循环，不阻塞主线程
 Thread(target=loop.run_forever, daemon=True).start()
 # 创建数据库连接引擎，拿着刚才拿到的数据库地址，打通 Python 程序和 Postgres 数据库之间的通道
+# 保留 async_engine 引用，向量清理时复用同一个连接池和事件循环
+async_engine = create_async_engine(POSTGRES_URL)
 engine = PGEngine.from_engine(
-    create_async_engine(POSTGRES_URL),
+    async_engine,
     loop=loop,
 )
 
@@ -93,7 +82,7 @@ vector_store = initialize_vector_store()
 
 
 # 加载所有文档，并分别储存
-def load_documents():
+def load_documents() -> list[Document]:
     # 在 data/knowledge 文件夹里，翻遍所有子文件夹，找出全部 PDF，准备读取
     pdf_loader = DirectoryLoader(
         str(DATA_DIR),
@@ -112,12 +101,22 @@ def load_documents():
         },
         show_progress=True,
     )
+
+    # Word 文档：用 docx2txt 提取正文，与其他格式一起入库
+    docx_loader = DirectoryLoader(
+        str(DATA_DIR),
+        glob="**/*.docx",
+        loader_cls=Docx2txtLoader,
+        show_progress=True,
+    )
     # 把所有 PDF 读完，内容存到 pdf_docs 里面
     pdf_docs = pdf_loader.load()
     # 把所有 TXT 读完，内容存到 txt_docs 里面
     txt_docs = txt_loader.load()
+    # 把所有 DOCX 读完，内容存到 docx_docs 里面
+    docx_docs = docx_loader.load()
 
-    return pdf_docs + txt_docs
+    return pdf_docs + txt_docs + docx_docs
 
 # 使用 RecursiveCharacterTextSplitter 切分文档
 def split_documents(documents):
@@ -128,6 +127,28 @@ def split_documents(documents):
     )
 
     return splitter.split_documents(documents)
+
+
+# 按文件名删除向量库中该文档的全部片段
+# source 里存的是完整路径，先统一分隔符再取 basename，避免仅用后缀匹配误删同名文件
+_DELETE_BY_SOURCE_SQL = text(
+    f"DELETE FROM {TABLE_NAME} "
+    "WHERE regexp_replace(replace(langchain_metadata->>'source', chr(92), '/'), '^.*/', '') = :name"
+)
+
+
+async def _adelete_source_vectors(file_name: str) -> int:
+    async with async_engine.begin() as conn:
+        result = await conn.execute(_DELETE_BY_SOURCE_SQL, {"name": file_name})
+        return result.rowcount
+
+
+def delete_source_vectors(file_name: str) -> int:
+    """删除某文件在向量库中的全部片段，返回删除条数。"""
+    # 复用后台事件循环执行，和 PGEngine 的所有数据库操作保持在同一个 loop 上
+    return asyncio.run_coroutine_threadsafe(
+        _adelete_source_vectors(file_name), loop
+    ).result()
 
 
 # 使用 LangChain PGVectorStore 完成知识入库
@@ -143,16 +164,18 @@ def ingest_documents():
         }
 
     # 切分前给原始文档打权限标签，切分后每个 chunk 都会继承 access_level
+    file_access = load_file_access()
     for doc in documents:
         source = doc.metadata.get("source", "")
-        file_name = Path(str(source)).name
-        # 给文件添加权限标签，找到对应的文件明映射出相应的权限
-        doc.metadata["access_level"] = DOCUMENT_ACCESS.get(
-            file_name,
-            DEFAULT_ACCESS,
-        )
+        # 权限来自上传时保存的元数据，未登记的文件回退默认权限
+        doc.metadata["access_level"] = access_level_for_source(source, file_access)
 
     chunks = split_documents(documents)
+
+    # 同一文件先删旧片段再写入，避免重复入库不断堆积（等价于覆盖更新）
+    for source in {doc.metadata.get("source", "") for doc in documents}:
+        if source:
+            delete_source_vectors(Path(str(source)).name)
 
     # 向量化并存入向量数据库表
     ids = vector_store.add_documents(

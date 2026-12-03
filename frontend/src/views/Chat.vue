@@ -107,6 +107,12 @@ async function send() {
   const text = input.value.trim()
   if (!text || loading.value) return
 
+  // 提取已有对话（跳过首条欢迎语、过滤空内容），作为多轮流式问答的历史
+  const history = messages.value
+    .slice(1)
+    .filter((m) => m.content)
+    .map((m) => ({ role: m.role, content: m.content }))
+
   messages.value.push({ role: 'user', content: text })
   // useNative=true 表示这个消息用原生 DOM 渲染（流式专用）
   const assistantMsg = { role: 'assistant', content: '', sources: [], useNative: true }
@@ -131,6 +137,7 @@ async function send() {
         streamAsk(
           text,
           user,
+          history,
           (evt) => {
             if (evt.type === 'token') {
               if (contentEl) contentEl.textContent += evt.content

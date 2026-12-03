@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "deepagents>=0.7.43",
+    "docx2txt>=0.9",
     "fastapi>=0.165.0",
     "langchain>=1.5.2",
     "langchain-community>=0.4.2",
@@ -26,6 +27,13 @@ dependencies = [
 
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = ["pytest>=8.0.0"]
 
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]

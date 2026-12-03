@@ -11,11 +11,12 @@ export function askComplex(question, user) {
 }
 
 // 流式 RAG 问答（用 fetch + ReadableStream 手动解析 SSE）
-export function streamAsk(question, user, onEvent, onDone, onError) {
+// history 为多轮对话历史：[{ role: 'user' | 'assistant', content: string }]
+export function streamAsk(question, user, history, onEvent, onDone, onError) {
   fetch('/api/v1/rag/stream-ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, user }),
+    body: JSON.stringify({ question, user, history }),
   })
     .then(async (resp) => {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
