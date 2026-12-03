@@ -126,6 +126,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   uploadFiles,
   triggerIngest,
+  getIngestStatus,
   listFiles,
   deleteFile,
 } from '../api/knowledge'
@@ -173,17 +174,12 @@ async function doUpload() {
       return
     }
 
-    // 上传成功后自动切分并写入向量库，无需再手动点“开始入库”
-    const ingestRes = await triggerIngest()
-    ingestResult.value = ingestRes.data
-
-    ElMessage.success(
-      `成功上传 ${d.saved.length} 个文件并完成入库${
-        d.skipped.length ? `，跳过 ${d.skipped.length} 个` : ''
-      }`
-    )
+    // 文件已保存：立即清空列表并刷新，入库由后端在后台增量进行，
+    // 这里不阻塞等待，仅异步轮询进度展示结果
     fileList.value = []
     refreshFiles()
+    ElMessage.success(`已上传 ${d.saved.length} 个文件，正在后台入库...`)
+    pollIngestStatus()
   } catch (err) {
     // request.js 已弹错误
   } finally {
@@ -195,13 +191,45 @@ async function doIngest() {
   ingesting.value = true
   ingestResult.value = null
   try {
-    const res = await triggerIngest()
-    ingestResult.value = res.data
-    if (!res.data.document_count) {
+    // 触发全量重建，后端立即返回，进度通过轮询获取
+    await triggerIngest()
+    await pollIngestStatus()
+    if (ingestResult.value && !ingestResult.value.document_count) {
       ElMessage.warning('data/knowledge 目录下没有可入库文件')
     }
   } catch (err) {
     // 已弹
+  } finally {
+    ingesting.value = false
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+// 轮询后端入库状态，直到任务（含排队中的轮次）结束
+async function pollIngestStatus() {
+  ingesting.value = true
+  try {
+    let status = (await getIngestStatus()).data
+    while (status.running || status.pending) {
+      await sleep(1500)
+      status = (await getIngestStatus()).data
+    }
+    if (status.error) {
+      ElMessage.error(`入库失败：${status.error}`)
+      return
+    }
+    if (status.result) {
+      ingestResult.value = status.result
+      ElMessage.success(
+        `入库完成：${status.result.document_count} 个文档，` +
+          `${status.result.chunk_count} 个片段，入库 ${status.result.inserted_count} 条`
+      )
+    }
+  } catch (err) {
+    // request.js 已弹错误
   } finally {
     ingesting.value = false
   }

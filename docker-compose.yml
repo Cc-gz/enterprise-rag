@@ -1,21 +1,92 @@
+# ============================================================
+# Enterprise RAG — Docker Compose 一键编排
+#
+# 用法：
+#   1) 构建并后台启动：
+#      docker compose up -d --build
+#
+#   2) 首次启动后，拉取 Ollama 向量化模型：
+#      docker compose exec ollama ollama pull nomic-embed-text
+#
+#   3) 查看后端日志：
+#      docker compose logs -f app
+#
+#   4) 清理（保留数据卷）：
+#      docker compose down
+#
+#   5) 清理（连同数据卷一起删除，危险！）：
+#      docker compose down -v
+# ============================================================
 
 services:
+  # ---------- PostgreSQL + pgvector ----------
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: enterprise-rag-pg
+    # 生产环境建议放在环境变量或 secrets，明文密码仅限本地/开发
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag123
+      POSTGRES_DB: rag_db
+    ports:
+      - "5433:5432"          # 宿主机映射 5433，避免跟本机 PG 5432 冲突
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    # 健康检查：pg_isready 通过才算就绪
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ---------- Ollama 本地模型服务 ----------
+  ollama:
+    image: ollama/ollama:latest
+    container_name: enterprise-rag-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    # 用内置健康检查接口
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:11434/api/tags >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ---------- 后端 FastAPI 应用 ----------
   app:
     build: .
     image: enterprise-rag:latest
-    container_name: enterprise-rag
-
-    # 加载 .env 文件
-    env_file:
-      - .env
-
-    # 端口映射
+    container_name: enterprise-rag-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    environment:
+      # 容器间走服务名，不跟 .env 里的 localhost 冲突
+      POSTGRES_URL: postgresql+psycopg://rag:rag123@postgres:5432/rag_db
+      OLLAMA_BASE_URL: http://ollama:11434
+      # 其他敏感配置从 .env 读取（DEEPSEEK_API_KEY 等）
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
+      LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-enterprise-rag}
+    volumes:
+      # 挂载知识库目录，便于宿主直接放文件进去
+      - ./data/knowledge:/app/data/knowledge
+      # 权限元数据文件
+      - ./data/file_access.json:/app/data/file_access.json:ro
     ports:
-      - "8000:8000"
-
-    # 允许容器访问 Windows 主机
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-
-    # 自动重启
+      - "8001:8001"
     restart: unless-stopped
+
+
+# 命名卷：pgvector 数据 + Ollama 模型，容器销毁后仍保留
+volumes:
+  pgdata:
+  ollama_data:

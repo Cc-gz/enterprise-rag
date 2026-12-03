@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from langchain.tools import tool
 from langchain_openai import ChatOpenAI
 from deepagents import create_deep_agent
-from src.knowledge import vector_store, build_access_filter
+from src.knowledge import get_vector_store, build_access_filter
 from src.rag_graph import format_documents
 
 load_dotenv()
@@ -34,7 +34,7 @@ async def search_enterprise_knowledge(query: str) -> str:
         query: 企业知识检索问题
     """
     # 根据用户问题，按当前用户权限去向量库召回文档片段
-    documents = await vector_store.asimilarity_search(
+    documents = await get_vector_store().asimilarity_search(
         query,
         k=4,
         filter=build_access_filter(current_user.get()),

@@ -13,7 +13,7 @@ from langchain_openai import ChatOpenAI
 
 from langgraph.graph import StateGraph, START, END
 
-from src.knowledge import vector_store, build_access_filter
+from src.knowledge import get_vector_store, build_access_filter
 
 
 load_dotenv()
@@ -442,7 +442,7 @@ async def retrieve_documents(
     print(f"\n开始检索知识库：{question}")
 
     # 按 user 在向量库层过滤，无权限的文档不会进入召回结果
-    documents = await vector_store.asimilarity_search(
+    documents = await get_vector_store().asimilarity_search(
         question,
         k=4,
         # filter=None -- 不带任何过滤条件，filter={key:value},metadata过滤条件{key:value}
