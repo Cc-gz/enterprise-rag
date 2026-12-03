@@ -1,5 +1,5 @@
 [project]
-name = "nterprise-rag"
+name = "enterprise-rag"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"

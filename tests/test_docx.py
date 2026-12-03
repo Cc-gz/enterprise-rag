@@ -31,11 +31,11 @@ def knowledge_module(monkeypatch):
     # 避免导入模块时真实连接 Postgres
     monkeypatch.setattr("langchain_postgres.PGEngine", MagicMock())
     monkeypatch.setattr("langchain_postgres.PGVectorStore", MagicMock())
-    sys.modules.pop("src.knowledge", None)
+    sys.modules.pop("src.services.knowledge", None)
 
-    module = importlib.import_module("src.knowledge")
+    module = importlib.import_module("src.services.knowledge")
     yield module
-    sys.modules.pop("src.knowledge", None)
+    sys.modules.pop("src.services.knowledge", None)
 
 
 def test_load_documents_reads_docx(knowledge_module, tmp_path, monkeypatch):
@@ -61,10 +61,13 @@ def test_ingest_docx_inherits_file_access(
         "load_file_access",
         lambda: {"制度.docx": "regular"},
     )
+    # 避免入库前清理旧向量时连接真实数据库
+    monkeypatch.setattr(knowledge_module, "delete_source_vectors", lambda name: 0)
 
     vector_store = MagicMock()
     vector_store.add_documents.return_value = ["chunk-id"]
-    monkeypatch.setattr(knowledge_module, "vector_store", vector_store)
+    # get_vector_store() 读取模块级 _vector_store 缓存，这里直接注入替身
+    monkeypatch.setattr(knowledge_module, "_vector_store", vector_store)
 
     result = knowledge_module.ingest_documents()
 

@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from src import access
-from src.access import (
+from src.services import access
+from src.services.access import (
     ACCESS_LEVELS,
     DEFAULT_ACCESS,
     access_level_for_source,

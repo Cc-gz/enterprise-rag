@@ -79,10 +79,11 @@ services:
     volumes:
       # 挂载知识库目录，便于宿主直接放文件进去
       - ./data/knowledge:/app/data/knowledge
-      # 权限元数据文件
-      - ./data/file_access.json:/app/data/file_access.json:ro
+      # 权限元数据文件（需可写：上传/删除文件时会更新权限记录）
+      - ./data/file_access.json:/app/data/file_access.json
     ports:
-      - "8001:8001"
+      # 宿主机 8001 → 容器 8000（Dockerfile 默认监听 8000）
+      - "8001:8000"
     restart: unless-stopped
 
 

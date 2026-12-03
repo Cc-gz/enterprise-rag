@@ -1219,7 +1219,7 @@ wheels = [
 ]
 
 [[package]]
-name = "nterprise-rag"
+name = "enterprise-rag"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

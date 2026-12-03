@@ -1,5 +1,5 @@
 # uv run python -m scripts.ingest
-from src.knowledge import ingest_documents
+from src.services.knowledge import ingest_documents
 
 
 if __name__ == "__main__":

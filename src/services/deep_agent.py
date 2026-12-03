@@ -1,14 +1,14 @@
-import os
+"""Deep Agent 服务：基于工具的复杂问题检索与综合分析。"""
+
 from contextvars import ContextVar
 
-from dotenv import load_dotenv
 from langchain.tools import tool
-from langchain_openai import ChatOpenAI
 from deepagents import create_deep_agent
-from src.knowledge import get_vector_store, build_access_filter
-from src.rag_graph import format_documents
 
-load_dotenv()
+from src.core.llm import llm
+from src.services.access import build_access_filter
+from src.services.knowledge import get_vector_store
+from src.services.rag.documents import format_documents
 
 
 # 当前请求的用户身份，供工具在检索时做权限过滤
@@ -52,14 +52,10 @@ async def search_enterprise_knowledge(query: str) -> str:
 
     return context
 
+
 # 创建 DeepAgents
 agent = create_deep_agent(
-    model=ChatOpenAI(
-        model="deepseek-chat",
-        api_key=os.getenv("DEEPSEEK_API_KEY"),
-        base_url="https://api.deepseek.com",
-        temperature=0,
-    ),
+    model=llm,
     tools=[
         search_enterprise_knowledge,
     ],
@@ -83,8 +79,7 @@ agent = create_deep_agent(
 )
 
 
-async def ask_deep_agent(question: str, user: str | None = None):
-
+async def ask_deep_agent(question: str, user: str | None = None) -> dict:
     # 每个请求独立的来源列表，并发时互不影响
     request_sources: list[dict] = []
     sources_token = current_sources.set(request_sources)
@@ -110,7 +105,6 @@ async def ask_deep_agent(question: str, user: str | None = None):
 
     # 多次检索可能召回同一文档，按来源+页码去重后重新编号
     unique_sources = {
-        # 文档来源, 页码 组合成唯一标识。如果多条检索结果，`source` 和 `page` 一模一样，后面的会覆盖前面的，最终只保留一条
         (item["source"], item["page"]): item
         for item in request_sources
     }

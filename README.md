@@ -24,3 +24,30 @@ Vite 已配好 `/api` 代理到后端 8000 端口，无需跨域。
 3. 启动后端（见上）
 4. 启动前端（见上）
 5. 浏览器打开前端页面 → 上传文件 → 触发入库 → 开始问答
+
+
+
+
+src/
+├── main.py                    # 仅创建 app + lifespan + 注册路由
+├── api/                       # 接口层
+│   ├── router.py              # 路由汇总
+│   ├── routes/
+│   │   ├── rag.py             # /api/v1/rag/*
+│   │   └── knowledge.py       # /api/v1/knowledge/*
+│   └── schemas/
+│       ├── rag.py             # 请求/响应模型
+│       └── knowledge.py
+├── core/                      # 基础设施层
+│   ├── config.py              # 环境变量、路径、常量统一入口
+│   └── llm.py                 # 共享 DeepSeek 客户端
+└── services/                  # 业务服务层
+    ├── access.py              # 文档权限
+    ├── knowledge.py           # 加载/切分/向量入库/清理
+    ├── ingest_task.py         # 后台入库任务调度
+    ├── deep_agent.py          # Deep Agent 复杂问答
+    └── rag/
+        ├── prompts.py         # 提示词 + 问题分流
+        ├── history.py         # 多轮历史、token 预算、摘要
+        ├── documents.py       # 检索结果格式化
+        └── graph.py           # LangGraph 流程 + ask/stream
